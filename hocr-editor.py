@@ -63,6 +63,7 @@ from hocr_parser import HocrParser, Word
 from hocr_parser import print_exceptions
 from hocr_parser import debug, debug_word_id
 from hocr_source_editor import HocrSourceEditor
+from font_helpers import make_unicode_font
 from resizable_rect_item import ResizableRectItem
 import git_helpers
 import color_helpers
@@ -124,14 +125,14 @@ class WordItem(ResizableRectItem):
         self.word_changed_cb = word_changed_cb
         self.editor = None
 
-        if 0:
-            # Text
-            # note: text position is (0, 0) relative to its parent setPos(x0, y0)
-            self.text_item = QGraphicsSimpleTextItem(word.text, self)
-            self._update_text_position()
-        else:
-            # disable text overlay
-            self.text_item = None
+        # Text overlay in the preview pane.
+        # QGraphicsSimpleTextItem needs a real Unicode string, not raw bytes.
+        self.text_item = QGraphicsSimpleTextItem(
+            word.text.decode("utf-8", errors="replace"),
+            self,
+        )
+        self.text_item.setFont(make_unicode_font())
+        self._update_text_position()
 
     @print_exceptions
     def __str__(self):
@@ -218,8 +219,8 @@ class WordItem(ResizableRectItem):
     def _update_text_position(self):
         if not self.text_item: return
         self.text_item.setPos(self.rect().x() + 2, self.rect().y() + 2)
-        font = self.text_item.font()
-        font.setPointSizeF(max(10, self.rect().height() * 0.6))
+        font = make_unicode_font()
+        font.setPointSizeF(12)
         self.text_item.setFont(font)
 
     @print_exceptions
@@ -249,7 +250,7 @@ class WordItem(ResizableRectItem):
     @print_exceptions
     def mouseDoubleClickEvent(self, event):
         if self.editor is None:
-            line_edit = QLineEdit(self.word.text)
+            line_edit = QLineEdit(self.word.text.decode("utf-8", errors="replace"))
             line_edit.setFrame(False)
             line_edit.setFixedWidth(int(self.rect().width()))
             self.editor = QGraphicsProxyWidget(self)
@@ -266,7 +267,7 @@ class WordItem(ResizableRectItem):
         # print(f"commit_text: word.text {self.word.text!r} -> {new_text!r}")
         self.word.text = new_text
         if self.text_item:
-            self.text_item.setText(new_text)
+            self.text_item.setText(new_text.decode("utf-8", errors="replace") if isinstance(new_text, bytes) else new_text)
         if debug_word_id and debug_word_id == self.word.id:
             print(f"word {self.word.id}: commit_text: new_text={new_text!r}")
         self.word_changed_cb(
@@ -732,7 +733,7 @@ class HocrEditor(QMainWindow):
                         if item.text_item:
                             if debug_word_id and debug_word_id == wid:
                                 print(f"word {wid}: refresh_page_view: updating item text: {item.text_item.text()!r} -> {word.text!r}")
-                            item.text_item.setText(word.text)
+                            item.text_item.setText(word.text.decode("utf-8", errors="replace"))
                         else:
                             if debug_word_id and debug_word_id == wid:
                                 print(f"word {wid}: refresh_page_view: not updating item text: no item.text_item")
@@ -1126,6 +1127,7 @@ class HocrEditorApp(QApplication):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.apply_palette()
+        self.setFont(make_unicode_font())
 
     def event(self, e):
         # update self.palette() for _is_dark_mode
