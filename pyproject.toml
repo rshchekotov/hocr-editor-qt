@@ -1,0 +1,12 @@
+[project]
+name = "hocr-editor-qt"
+version = "0.1.0"
+description = "Add your description here"
+readme = "readme.md"
+requires-python = ">=3.14"
+dependencies = [
+    "pillow>=12.2.0",
+    "pyside6>=6.11.0",
+    "tree-sitter>=0.25.2",
+    "tree-sitter-language-pack==1.6.2",
+]
