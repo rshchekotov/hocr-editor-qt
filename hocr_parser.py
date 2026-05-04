@@ -179,6 +179,8 @@ class Word:
     x_wconf: Optional[int]
     # raw title value (without surrounding quotes)
     title_value: Optional[bytes]
+    # language attribute from hOCR (e.g. b'jpn_vert')
+    lang: Optional[bytes]
     # precise byte ranges (start, end) in source_bytes
     text_range: Tuple[int, int]
     title_value_range: Tuple[int, int]
@@ -247,6 +249,7 @@ class HocrParser:
                 bbox=bbox,
                 x_wconf=None,
                 title_value=title_val,
+                lang=None,
                 text_range=(0,0),
                 title_value_range=title_range,
                 id_value_range=attrs.get(b"id",(b"",(0,0)))[1],
@@ -276,6 +279,7 @@ class HocrParser:
                 bbox=bbox,
                 x_wconf=None,
                 title_value=title_val,
+                lang=None,
                 text_range=(0,0),
                 title_value_range=title_range,
                 id_value_range=attrs.get(b"id",(None,(0,0)))[1],
@@ -441,29 +445,73 @@ class HocrParser:
             return self._cached_index
         words: dict[bytes, Word] = {}
         root = self.tree.root_node
-        stack = [root]
+        # stack holds tuples of (node, inherited_lang)
+        stack = [(root, None)]
         sb = self.source_bytes
         while stack:
-            n = stack.pop()
-            if self._lang == "html":
-                if n.type == "element":
-                    w = self._extract_word_html(n, sb)
-                    if w:
-                        words[w.id] = w
-            else:  # xml
-                if n.type == "element":
-                    w = self._extract_word_xml(n, sb)
-                    if w:
-                        words[w.id] = w
-            # DFS
-            stack.extend(n.children)
+            n, inherited_lang = stack.pop()
+            # Determine node's own lang and propagate to children
+            node_lang = inherited_lang
+            # Only element-like nodes can carry attributes
+            if n.type in ("element", "html_element", "div"):
+                # try to extract lang attribute for this node
+                try:
+                    own_lang = self._extract_node_lang(n, sb)
+                    if own_lang is not None:
+                        node_lang = own_lang
+                except Exception:
+                    # defensive: leave node_lang unchanged
+                    pass
+                if self._lang == "html":
+                    if n.type == "element":
+                        w = self._extract_word_html(n, sb, inherited_lang=node_lang)
+                        if w:
+                            words[w.id] = w
+                else:  # xml
+                    if n.type == "element":
+                        w = self._extract_word_xml(n, sb, inherited_lang=node_lang)
+                        if w:
+                            words[w.id] = w
+            # DFS: push children with the node_lang as inherited language
+            for c in reversed(n.children):
+                stack.append((c, node_lang))
         self._cached_index = words
         return words
+
+    @print_exceptions
+    def _extract_node_lang(self, element, sb: bytes) -> Optional[bytes]:
+        """Extract a node's own 'lang' attribute (not inherited). Returns bytes or None."""
+        try:
+            if self._lang == "html":
+                # start_tag child contains attributes
+                if not element.children or element.children[0].type != "start_tag":
+                    return None
+                start_tag = element.children[0]
+                for ch in start_tag.children:
+                    if ch.type == "attribute":
+                        n, v, vr = self._read_html_attribute(ch, sb)
+                        if n == b"lang":
+                            return v
+                return None
+            else:
+                # XML: look for STag
+                stags = [c for c in element.children if c.type == "STag"]
+                if not stags:
+                    return None
+                st = stags[0]
+                for c in st.children:
+                    if c.type == "Attribute":
+                        n, v, vr = self._read_xml_attribute(c, sb)
+                        if n == b"lang":
+                            return v
+                return None
+        except Exception:
+            return None
 
     # ------------------------ extraction: HTML ------------------------
 
     @print_exceptions
-    def _extract_word_html(self, element, sb: bytes) -> Optional[Word]:
+    def _extract_word_html(self, element, sb: bytes, inherited_lang: Optional[bytes] = None) -> Optional[Word]:
         # element = start_tag, (text|element)*, end_tag
         # Find start_tag
         if not element.children or element.children[0].type != "start_tag":
@@ -488,9 +536,13 @@ class HocrParser:
         if not _class_has(cls_val, b"ocrx_word"):
             return None
 
-        # id & title
+        # id, title, and lang
         id_val, id_range = attrs.get(b"id", (b"", (0, 0)))
         title_val, title_range = attrs.get(b"title", (b"", (0, 0)))
+        lang_val, lang_range = attrs.get(b"lang", (None, (0, 0)))
+        # inherit language from parent if not present on this span
+        if (lang_val is None or lang_val == b"") and inherited_lang:
+            lang_val = inherited_lang
 
         if debug_word_id and debug_word_id == id_val:
             for n, (v, vr) in attrs.items():
@@ -521,8 +573,7 @@ class HocrParser:
             text=text,
             bbox=bbox,
             x_wconf=xw,
-            title_value=title_val,
-            text_range=text_range,
+            title_value=title_val,            lang=lang_val,            text_range=text_range,
             title_value_range=title_range,
             id_value_range=id_range,
             element_range=(element.start_byte, element.end_byte),
@@ -559,7 +610,7 @@ class HocrParser:
     # ------------------------ extraction: XML ------------------------
 
     @print_exceptions
-    def _extract_word_xml(self, element, sb: bytes) -> Optional[Word]:
+    def _extract_word_xml(self, element, sb: bytes, inherited_lang: Optional[bytes] = None) -> Optional[Word]:
         # element -> STag, content?, ETag | EmptyElemTag
         # TODO rename to start_tags
         stags = [c for c in element.children if c.type == "STag"]
@@ -586,6 +637,10 @@ class HocrParser:
 
         id_val, id_range = attrs.get(b"id", (b"", (0, 0)))
         title_val, title_range = attrs.get(b"title", (b"", (0, 0)))
+        lang_val, lang_range = attrs.get(b"lang", (None, (0, 0)))
+        # inherit language from parent if not present on this span
+        if (lang_val is None or lang_val == b"") and inherited_lang:
+            lang_val = inherited_lang
 
         if debug_word_id and debug_word_id == id_val:
             for n, (v, vr) in attrs.items():
@@ -618,8 +673,7 @@ class HocrParser:
             text=text,
             bbox=bbox,
             x_wconf=xw,
-            title_value=title_val,
-            text_range=text_range,
+            title_value=title_val,            lang=lang_val,            text_range=text_range,
             title_value_range=title_range,
             id_value_range=id_range,
             element_range=(element.start_byte, element.end_byte),
@@ -698,6 +752,37 @@ def _detect_lang(source: bytes) -> str:
     if b"http://www.w3.org/1999/xhtml" in head or b"xmlns=" in head:
         return "xml"
     return "html"
+
+
+@print_exceptions
+def _extract_node_lang(self, element, sb: bytes) -> Optional[bytes]:
+    """Extract a node's own 'lang' attribute (not inherited). Returns bytes or None."""
+    try:
+        if self._lang == "html":
+            # start_tag child contains attributes
+            if not element.children or element.children[0].type != "start_tag":
+                return None
+            start_tag = element.children[0]
+            for ch in start_tag.children:
+                if ch.type == "attribute":
+                    n, v, vr = self._read_html_attribute(ch, sb)
+                    if n == b"lang":
+                        return v
+            return None
+        else:
+            # XML: look for STag
+            stags = [c for c in element.children if c.type == "STag"]
+            if not stags:
+                return None
+            st = stags[0]
+            for c in st.children:
+                if c.type == "Attribute":
+                    n, v, vr = self._read_xml_attribute(c, sb)
+                    if n == b"lang":
+                        return v
+            return None
+    except Exception:
+        return None
 
 
 def _strip_quote_range(start: int, end: int, raw: bytes) -> Tuple[int, int]:

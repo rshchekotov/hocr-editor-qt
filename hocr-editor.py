@@ -127,10 +127,7 @@ class WordItem(ResizableRectItem):
 
         # Text overlay in the preview pane.
         # QGraphicsSimpleTextItem needs a real Unicode string, not raw bytes.
-        self.text_item = QGraphicsSimpleTextItem(
-            word.text.decode("utf-8", errors="replace"),
-            self,
-        )
+        self.text_item = QGraphicsSimpleTextItem(self._decode_text(word.text), self)
         self.text_item.setFont(make_unicode_font())
         self._update_text_position()
 
@@ -216,6 +213,15 @@ class WordItem(ResizableRectItem):
 
     # ---------------- Helpers ----------------
     @print_exceptions
+    def _decode_text(self, text: bytes) -> str:
+        """Decode bytes to unicode string, with vertical layout if needed."""
+        text_str = text.decode("utf-8", errors="replace")
+        if self.word.lang and self.word.lang.endswith(b"_vert"):
+            # Insert newlines between characters for vertical rendering
+            text_str = "\n".join(text_str)
+        return text_str
+
+    @print_exceptions
     def _update_text_position(self):
         if not self.text_item: return
         self.text_item.setPos(self.rect().x() + 2, self.rect().y() + 2)
@@ -250,7 +256,7 @@ class WordItem(ResizableRectItem):
     @print_exceptions
     def mouseDoubleClickEvent(self, event):
         if self.editor is None:
-            line_edit = QLineEdit(self.word.text.decode("utf-8", errors="replace"))
+            line_edit = QLineEdit(self._decode_text(self.word.text))
             line_edit.setFrame(False)
             line_edit.setFixedWidth(int(self.rect().width()))
             self.editor = QGraphicsProxyWidget(self)
@@ -267,7 +273,7 @@ class WordItem(ResizableRectItem):
         # print(f"commit_text: word.text {self.word.text!r} -> {new_text!r}")
         self.word.text = new_text
         if self.text_item:
-            self.text_item.setText(new_text.decode("utf-8", errors="replace") if isinstance(new_text, bytes) else new_text)
+            self.text_item.setText(self._decode_text(new_text) if isinstance(new_text, bytes) else new_text)
         if debug_word_id and debug_word_id == self.word.id:
             print(f"word {self.word.id}: commit_text: new_text={new_text!r}")
         self.word_changed_cb(
@@ -733,7 +739,7 @@ class HocrEditor(QMainWindow):
                         if item.text_item:
                             if debug_word_id and debug_word_id == wid:
                                 print(f"word {wid}: refresh_page_view: updating item text: {item.text_item.text()!r} -> {word.text!r}")
-                            item.text_item.setText(word.text.decode("utf-8", errors="replace"))
+                            item.text_item.setText(item._decode_text(word.text))
                         else:
                             if debug_word_id and debug_word_id == wid:
                                 print(f"word {wid}: refresh_page_view: not updating item text: no item.text_item")
